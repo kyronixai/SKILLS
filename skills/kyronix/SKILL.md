@@ -207,9 +207,9 @@ if (fullReply.includes("<tool")) {
       .join("\n");
 }
 
-// Client: connect KyronixClient to server WS tunnel
-import { KyronixClient } from "@kyronixai/executer";
-const client = new KyronixClient({ wsUrl: "ws://localhost:3001/ws" });
+// Client: connect KyronixExecuter to server WS tunnel
+import { KyronixExecuter } from "@kyronixai/executer";
+const client = new KyronixExecuter({ wsUrl: "ws://localhost:3001/ws" });
 ```
 
 ---
