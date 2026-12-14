@@ -130,7 +130,91 @@ resp, err := sess.Stream(ctx, runtime.StreamOptions{
 
 ---
 
-## 5. Executor SDK Patterns (Permission Gating + Custom Tools)
+## 5. WebSocket Tunnel & Multi-Turn Tool Loop (Coding Studio Pattern)
+
+For desktop apps, CLIs, and web IDEs (like **Kyronix Coding Studio**), the **Runtime server** accepts a WebSocket from the **client Executor**, streams tokens to the UI over SSE, and dispatches any `<tool>` KML blocks to the client over the WebSocket tunnel in a multi-turn loop.
+
+### Go Server (`runtime-go`) + Go Client (`executor-go`)
+```go
+// Server: accept WebSocket tunnel from client executor
+mux.HandleFunc("/api/ws", func(w http.ResponseWriter, r *http.Request) {
+    conn, err := runtime.AcceptWebSocket(w, r)
+    if err != nil {
+        return
+    }
+    rtClient.SetWebSocket(conn)
+})
+
+// Server: multi-turn agent loop
+nextInput := userPrompt
+for turn := 0; turn < 5; turn++ {
+    replyText := streamTurnOverSSE(ctx, sess, nextInput)
+    if !strings.Contains(replyText, "<tool") {
+        break
+    }
+
+    // Dispatch KML to the client machine over WebSocket and wait for results
+    results, err := rtClient.ExecuteKmlOverWs(ctx, replyText)
+    if err != nil || len(results) == 0 {
+        break
+    }
+
+    var sb strings.Builder
+    sb.WriteString("Local tool execution results:\n")
+    for _, res := range results {
+        sb.WriteString(fmt.Sprintf("<tool_result name=%q success=%t>\n%s\n%s</tool_result>\n",
+            res.Tool, res.Success, res.Output, res.Error))
+    }
+    nextInput = sb.String()
+}
+```
+
+```go
+// Client (Coding Studio desktop / local worker): connect executor to server WS
+exec, err := executor.NewKyronixExecutorWithOptions(ctx, executor.Options{
+    BasePath:            workspaceDir,
+    WSURL:               wsURL, // e.g. wss://your-server/api/ws or ws://localhost:3001/ws
+    Headers:             http.Header{"Authorization": {"Bearer " + token}},
+    OnPermissionRequest: permissionHandler,
+    OnCommandOutput:     commandOutputHandler,
+    OnKMLResults: func(results []executor.ExecutionResult, filesEdited []executor.FileEditStat) {
+        emitToolResultsToUI(results, filesEdited)
+    },
+    OnWSError: func(err error) {
+        log.Printf("WS error: %v", err)
+    },
+})
+defer exec.Close()
+```
+
+### TypeScript Server (`@kyronixai/runtime`) + Client (`@kyronixai/executer`)
+```ts
+// Server: attach WebSocket & run multi-turn KML loop
+wss.on("connection", (ws) => {
+  (runtimeClient as any).config.ws = ws;
+});
+
+// Inside chat handler loop:
+if (fullReply.includes("<tool")) {
+  const results = await runtimeClient.executeKmlOverWs(fullReply);
+  nextInput =
+    "Local tool execution results:\n" +
+    results
+      .map(
+        (r: any) =>
+          `<tool_result name="${r.tool}" success="${Boolean(r.success)}">\n${r.output || ""}\n${r.error || ""}</tool_result>`,
+      )
+      .join("\n");
+}
+
+// Client: connect KyronixClient to server WS tunnel
+import { KyronixClient } from "@kyronixai/executer";
+const client = new KyronixClient({ wsUrl: "ws://localhost:3001/ws" });
+```
+
+---
+
+## 6. Executor SDK Patterns (Permission Gating + Custom Tools)
 
 Always register `onPermissionRequest` before executing untrusted `terminal` or destructive tools in user-facing apps.
 
@@ -179,7 +263,7 @@ results, err := exec.Execute(ctx, kmlResponse)
 
 ---
 
-## 6. The 22 Built-in Executor Tools
+## 7. The 22 Built-in Executor Tools
 
 Reference these exact names in `tools.inbuilt`:
 - **Filesystem (11)**: `read_file`, `write_file`, `delete_file`, `move_file`, `copy_file`, `list_dir`, `create_dir`, `read_lines`, `modify_line_between`, `delete_line`, `write_in_between`
@@ -188,7 +272,7 @@ Reference these exact names in `tools.inbuilt`:
 
 ---
 
-## 7. Pre-Ship Checklist for Kyronix Agents
+## 8. Pre-Ship Checklist for Kyronix Agents
 1. `agent.yml` uses `tools.inbuilt` for built-ins and `tools.custom` only for custom handlers.
 2. Every tool in `tools.custom` has a matching `executor.register(name, fn)` / `exec.Register(name, fn)` on the client.
 3. `KYRONIX_API_KEY` stays strictly in `server/` environment variables.
